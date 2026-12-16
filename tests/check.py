@@ -68,6 +68,8 @@ def launch(program, folder, server, *args, **extra):
     if not pid:
         os.chdir(folder)
         os.environ.update(
+            # A private HOME keeps the user's own router list out of the tests.
+            HOME=str(folder),
             PATH=str(folder) + ":/usr/bin:/bin",
             PORT=str(server.getsockname()[1]),
             TEST_ID=TEST_ID,
@@ -251,6 +253,43 @@ def run(folder, server, linux):
         print("OK pause, quit without sending")
     finally:
         os.close(fd)
+
+    routers = folder / ".config" / "claude-guard" / "networks"
+    routers.parent.mkdir(parents=True)
+    routers.write_text("02:00:5e:00:00:02 another office\n")
+    pid, fd = launch(simulator, folder, server)
+    try:
+        expect(fd, b"not on the corporate network")
+        finished(pid, fd, 1)
+        quiet(server)
+    finally:
+        os.close(fd)
+    print("OK launch refused away from the listed routers")
+    routers.write_text("# office\n02:00:5e:00:00:01 office Wi-Fi\n")
+    pid, fd = launch(simulator, folder, server)
+    try:
+        client = connected(server, fd)
+        event(folder, "offnet")
+        assert client.recv(1) == b"", "open socket after leaving the network"
+        client.close()
+        expect(fd, b"Claude stopped. Waiting for the corporate network.")
+        os.write(fd, b"send\n")
+        quiet(server)
+        event(folder, "onnet")
+        expect(fd, b"send + Enter")
+        quiet(server)
+        os.write(fd, b"send\n")
+        client = connected(server, fd, resume=True)
+        os.kill(pid, signal.SIGUSR1)
+        assert client.recv(1) == b""
+        client.close()
+        expect(fd, b"send + Enter")
+        os.write(fd, b"q\n")
+        finished(pid, fd, 0)
+    finally:
+        os.close(fd)
+    routers.unlink()
+    print("OK leaving the network stops Claude, coming back waits for a manual send")
 
     if linux:
         pid, fd = launch(guard, folder, server)

@@ -1,4 +1,5 @@
-// macOS foreground launcher. The guard itself never connects to a server.
+// macOS foreground launcher. The guard itself never connects to a server. With a
+// router list it reads the routing table and may send one UDP datagram to a router.
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/IOMessage.h>
@@ -13,6 +14,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include "guard_ui.h"
+#include "network.h"
 
 extern char **environ;
 static io_connect_t powerPort;
@@ -38,7 +40,7 @@ static NSNumber *lidClosed(void) {
         powerRoot, CFSTR("AppleClamshellState"), kCFAllocatorDefault, 0));
 }
 
-static NSString *blockedBy(void) {
+static NSString *powerBlockedBy(void) {
     if (sleeping) return @"sleep";
     if (displayOff) return @"screen asleep";
     if (away) return @"inactive user";
@@ -51,6 +53,17 @@ static NSString *blockedBy(void) {
         return @"inactive console";
     if ([s[@"CGSSessionScreenIsLocked"] boolValue]) return @"screen locked";
     return nil;
+}
+
+static NSString *blockedBy(void) {
+    NSString *power = powerBlockedBy();
+    if (power) return power;
+    const char *network = cg_network(false);
+    return network ? @(network) : nil;
+}
+
+static const char *waiting(void) {
+    return !powerBlockedBy() && cg_network(false) ? CG_WAIT_NETWORK : NULL;
 }
 
 // Never SIGCONT an interrupted agent: queued requests and timers would resume too.
@@ -154,6 +167,7 @@ static NSString *sessionHook(void) {
 }
 
 static bool startAgent(bool resume, bool send) {
+    cg_network(true);
     NSString *blocked = blockedBy();
     if (blocked || interruptSignal || manualStop) {
         fprintf(stderr, "Guard: launch blocked (%s).\n", (blocked ? blocked : @"interrupted").UTF8String);
@@ -228,7 +242,7 @@ static void pollEvents(void) {
 static int supervise(bool resume) {
     if (!startAgent(resume, false)) return 1;
     unsigned long ready = 0;
-    const char *hint = NULL;
+    const char *hint = NULL, *shown = NULL;
     for (;;) @autoreleasepool {
         pollEvents();
         if (child) {
@@ -248,13 +262,15 @@ static int supervise(bool resume) {
                                            encoding:NSUTF8StringEncoding error:NULL];
             NSString *latest = uuid(saved);
             if (latest) sessionID = latest;
-            cg_pause(sessionID.UTF8String, false, NULL);
+            cg_pause(sessionID.UTF8String, false, (shown = waiting()));
             hint = NULL;
             ready = 0;
         }
         if (interruptSignal) return 128 + interruptSignal;
         if (blockedBy()) {
-            if (ready) cg_pause(sessionID.UTF8String, false, NULL);
+            const char *text = waiting();
+            if (ready || text != shown) cg_pause(sessionID.UTF8String, false, text);
+            shown = text;
             ready = 0;
             hint = NULL;
             continue;
@@ -289,11 +305,12 @@ static int supervise(bool resume) {
 }
 
 static void usage(void) {
-    fputs("Usage: claude-guard [--resume UUID | --check | --help]\n"
+    fputs("Usage: claude-guard [--resume UUID | --check | --network | --help]\n"
           "Runs an interactive local Claude Code session. Sleep, lid close or lock\n"
           "kills its foreground group immediately. In-progress edits may be partial.\n"
           "At the paused prompt use Enter for a Send dialog, send to send directly,\n"
-          "or q to quit. Resume uses Claude's saved history. No cloud/IDE coverage.\n", stderr);
+          "or q to quit. Resume uses Claude's saved history. No cloud/IDE coverage.\n"
+          "--network shows the routers of the current links and the optional router list.\n", stderr);
 }
 
 int main(int argc, char **argv) {
@@ -302,17 +319,18 @@ int main(int argc, char **argv) {
         bool check = argc == 2 && !strcmp(argv[1], "--check");
         bool resume = argc == 3 && !strcmp(argv[1], "--resume");
         if (argc == 2 && !strcmp(argv[1], "--help")) { usage(); return 0; }
+        if (argc == 2 && !strcmp(argv[1], "--network")) return cg_network_report();
         if (resume) sessionID = uuid(@(argv[2]));
         else sessionID = NSUUID.UUID.UUIDString.lowercaseString;
         if (!sessionID || (!resume && !check && argc != 1)) { usage(); return 2; }
         powerRoot = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
         if (!observePower()) { fputs("Cannot register sleep notifications.\n", stderr); return 1; }
         if (check) {
-            NSString *reason = blockedBy();
+            NSString *reason = powerBlockedBy();
             printf("Power observer registered. Lid: %s. Session: %s. No Claude started.\n",
                    !lidClosed() ? "unknown" : lidClosed().boolValue ? "closed" : "open",
                    (reason ? reason : @"ready").UTF8String);
-            return reason ? 1 : 0;
+            return cg_network_line() || reason ? 1 : 0;
         }
         if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO) ||
             tcgetpgrp(STDIN_FILENO) != getpgrp() || tcgetattr(STDIN_FILENO, &originalTTY) ||

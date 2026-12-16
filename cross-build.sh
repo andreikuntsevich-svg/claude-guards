@@ -11,5 +11,5 @@ for cpu in x64 arm64; do
     zig cc -target "$target-linux-gnu.2.28" -std=c17 -Wall -Wextra -Werror \
       -O2 -s linux.c -ldl -o "dist/linux-$cpu/claude-guard"
     zig cc -target "$target-windows-gnu" -Wall -Wextra -Werror -O2 -s -municode \
-      windows.c -lwtsapi32 -luser32 -lpowrprof -lbcrypt -o "dist/windows-$cpu/claude-guard.exe"
+      windows.c -lwtsapi32 -luser32 -lpowrprof -lbcrypt -liphlpapi -o "dist/windows-$cpu/claude-guard.exe"
 done

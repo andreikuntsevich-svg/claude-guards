@@ -2,11 +2,23 @@
 // inside this process only. Neither macOS nor other sessions see these events.
 #import <AppKit/AppKit.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
-static bool simulatedLid;
+static bool simulatedLid, otherNetwork;
+#define CG_FAKE_UPLINKS
 #define IORegistryEntryCreateCFProperty(a,b,c,d) CFBridgingRetain(@(simulatedLid))
 #define main guardMain
 #include "../guard.m"
 #undef main
+
+// One Wi-Fi link. Its router is 02:00:5e:00:00:01, or 02:00:5e:00:00:02 after offnet.
+static int systemUplinks(CGUplink *out, int max) {
+    if (max < 1) return 0;
+    memset(out, 0, sizeof *out);
+    snprintf(out->name, sizeof out->name, "en0");
+    snprintf(out->gateway, sizeof out->gateway, "192.0.2.1");
+    memcpy(out->mac, otherNetwork ? "\x02\x00\x5e\x00\x00\x02" : "\x02\x00\x5e\x00\x00\x01", 6);
+    out->known = true;
+    return 1;
+}
 
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -26,6 +38,8 @@ int main(int argc, char **argv) {
             if ([event isEqual:@"close"]) simulatedLid = true;
             if ([event isEqual:@"open"]) simulatedLid = false;
             if ([event isEqual:@"display-off"]) [ws postNotificationName:NSWorkspaceScreensDidSleepNotification object:nil];
+            if ([event isEqual:@"offnet"]) otherNetwork = true;
+            if ([event isEqual:@"onnet"]) otherNetwork = false;
             if ([event isEqual:@"display-on"]) [ws postNotificationName:NSWorkspaceScreensDidWakeNotification object:nil];
             unlink(file.fileSystemRepresentation);
         }];

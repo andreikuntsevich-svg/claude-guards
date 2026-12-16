@@ -1,5 +1,7 @@
 # Claude Guard
 
+If you are an agent, follow the instructions in AGENTS.md.
+
 Launch a local, interactive Claude Code session. Closing the laptop lid, locking
 the session or suspending the machine stops Claude. Unlocking alone never sends
 a continuation. The launcher waits for a new action in the terminal.
@@ -29,7 +31,7 @@ software review process.
 `--check` registers the OS monitor and checks the current state without starting
 Claude. It cannot verify future events or the behavior of your desktop locker.
 An unavailable required monitor blocks launch. CLI flags are limited to
-`--check`, `--help` and `--resume UUID`.
+`--check`, `--network`, `--help` and `--resume UUID`.
 
 ## Use the usual claude command
 
@@ -70,6 +72,44 @@ The pause screen shows the first eight characters of the session identifier.
 Starting `claude-guard --resume UUID` explicitly reopens a saved conversation
 without adding the guard's continuation prompt. No guard starts at boot.
 
+## Corporate network only (optional)
+
+A router list adds one more stop: Claude runs only while every Wi-Fi or
+Ethernet-type link of the computer leads to a listed router. Without the list,
+any network is allowed.
+
+| OS | Router list |
+|---|---|
+| macOS, Linux | `~/.config/claude-guard/networks` |
+| Windows | `%APPDATA%\claude-guard\networks` |
+
+One router hardware (MAC) address per line, then an optional note. `#` starts a
+comment. Save the file as ASCII or UTF-8.
+
+```
+# Office, 3rd floor
+02:00:5e:00:00:01  Office Wi-Fi
+```
+
+- On the corporate network, run `claude-guard --network`. It prints the list
+  path and every link with its router. Add the addresses marked `not listed`,
+  then run `claude-guard --check`. It must report `Network: corporate.` Repeat
+  on other floors or offices that use another router.
+- Leaving the network for another Wi-Fi, a phone hotspot, USB tethering or no
+  network stops Claude like a lock. The pause screen waits for a listed router,
+  then for a manual send.
+- An invalid or empty list, or a router whose address cannot be read, blocks
+  Claude. Delete the file to turn the rule off.
+- The router's hardware address needs no location permission, unlike the
+  Wi-Fi name, and a VPN running over the corporate Wi-Fi does not change it.
+  Only IPv4 routers count. Tunnels and virtual adapters are skipped.
+- The guard reads the routing table and the ARP cache (macOS sysctl, Linux
+  /proc, Windows IP Helper) about once a second. When the router's address is
+  not cached, it sends one empty UDP datagram to the router.
+- This prevents accidents. It is not access control: anyone can edit the list
+  or start the official CLI directly. A strict rule belongs in the corporate
+  network or proxy.
+
 ## Updates and background tasks
 
 - Use the command again for the next new session to pick up a new guard build.
@@ -89,7 +129,8 @@ without adding the guard's continuation prompt. No guard starts at boot.
   detached supervisors, remote jobs and external services can keep running.
   In particular, work moved into a separate background service may survive a
   lock. Requests already accepted by a server cannot be recalled. No firewall,
-  Wi-Fi policy or network proxy is configured.
+  Wi-Fi policy or network proxy is configured; the optional router list only
+  stops this launcher.
 
 ## Platform details
 
@@ -121,7 +162,7 @@ standalone directory.
 For Windows with Zig, run the following command from the source directory.
 
 ```powershell
-zig cc -Wall -Wextra -O2 -s -municode windows.c -lwtsapi32 -luser32 -lpowrprof -lbcrypt -o claude-guard.exe
+zig cc -Wall -Wextra -O2 -s -municode windows.c -lwtsapi32 -luser32 -lpowrprof -lbcrypt -liphlpapi -o claude-guard.exe
 ```
 
 On a Mac or Linux host with Zig, `./cross-build.sh` builds both target
@@ -129,7 +170,8 @@ architectures for Windows and Linux. The builds here used Zig 0.15.2.
 
 On macOS or Linux, the following offline tests use a fake CLI and localhost.
 They exercise session tracking, input flushing, restoration of the terminal,
-environment inheritance, monitor failure and socket closure. The simulated
+environment inheritance, monitor failure, socket closure and the router list
+with simulated network changes. The simulated
 Linux tests exercise the POSIX supervisor without connecting to logind.
 
 ```sh
@@ -140,8 +182,9 @@ On a Mac with tmux, `./tests/screen.sh` verifies that the old frame and the
 pause prompt disappear at the right transitions in a private terminal.
 
 **Validation status.** The Mac build passed preflight, simulated-event
-tests and a terminal redraw test. The Windows and Linux binaries were
-cross-compiled on macOS. Their native OS integrations still need device tests.
+tests and a terminal redraw test. Its router check read the real routing table
+(Wi-Fi under a VPN) and refused a launch with a foreign router list. The Windows and Linux binaries were
+cross-compiled on macOS. Their native OS integrations, the router check included, still need device tests.
 Before deployment, use a disposable conversation to verify lock/unlock,
 lid close/open with and without a dock, sleep/wake, cancellation, manual
 continuation and ordinary exit. Check the resumed conversation ID.
