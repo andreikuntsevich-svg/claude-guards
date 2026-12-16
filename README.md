@@ -145,9 +145,3 @@ cross-compiled on macOS. Their native OS integrations still need device tests.
 Before deployment, use a disposable conversation to verify lock/unlock,
 lid close/open with and without a dock, sleep/wake, cancellation, manual
 continuation and ordinary exit. Check the resumed conversation ID.
-
-[Claude CLI](https://code.claude.com/docs/en/cli-reference) ·
-[Hooks](https://code.claude.com/docs/en/hooks) ·
-[Environment variables](https://code.claude.com/docs/en/env-vars) ·
-[Windows power events](https://learn.microsoft.com/en-us/windows/win32/power/power-setting-guids) ·
-[logind](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html)
