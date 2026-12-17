@@ -34,8 +34,7 @@ static void cg_pause(const char *id, bool ready, const char *hint) {
     cg_clear();
     fprintf(stderr, "\n  %sClaude Code  ·  Paused%s\n  Session  %.8s\n\n", title, end, id);
     if (!ready) {
-        // When Claude cannot resume yet, hint says what the guard waits for.
-        fprintf(stderr, "  Claude stopped. %s\n", hint ? hint : "Waiting for unlock.");
+        fputs("  Claude stopped. Waiting for unlock.\n", stderr);
     } else {
         fprintf(stderr, "  " CG_QUESTION "\n\n"
                         "  %sEnter%s         Review before sending\n"

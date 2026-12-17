@@ -31,25 +31,10 @@ static void stopAgent(void) {
 }
 
 #ifdef CG_SIMULATE
-#define CG_FAKE_UPLINKS
-#endif
-#include "network.h"
-#ifdef CG_SIMULATE
 #include "tests/simulate_linux.h"
 #else
 #include "linux_power.h"
 #endif
-
-// The session is allowed and, with a router list, every link leads to a listed router.
-static const char *netWait;
-static bool allowed(int timeout, bool fresh) {
-    netWait = NULL;
-    if (!powerPoll(timeout)) return false;
-    if (!cg_network(fresh)) return true;
-    netWait = CG_WAIT_NETWORK;
-    stopAgent();
-    return false;
-}
 
 static void signalHandler(int sig) {
     if (sig == SIGUSR1) manualStop = 1;
@@ -102,7 +87,7 @@ static void cleanup(void) {
 }
 
 static bool spawnClaude(bool resume, bool send) {
-    if (!allowed(0, true) || interruptSignal || manualStop) return false;
+    if (!powerPoll(0) || interruptSignal || manualStop) return false;
     const char *args[] = { "claude", resume ? "--resume" : "--session-id",
                            id, "--settings", settings, send ? CG_PROMPT : NULL, NULL };
     pid_t parent = getpid();
@@ -127,7 +112,7 @@ static bool spawnClaude(bool resume, bool send) {
     if (result != pid || !WIFSTOPPED(status)) return false;
     child = pid;
     stopping = false;
-    if (tcsetpgrp(STDIN_FILENO, pid) < 0 || !allowed(0, false) || stopping ||
+    if (tcsetpgrp(STDIN_FILENO, pid) < 0 || !powerPoll(0) || stopping ||
         interruptSignal || manualStop || kill(pid, SIGCONT)) stopAgent();
     return true;
 }
@@ -135,9 +120,9 @@ static bool spawnClaude(bool resume, bool send) {
 static int run(bool resume) {
     if (!spawnClaude(resume, false)) return 1;
     bool ready = false, confirming = false;
-    const char *hint = NULL, *shown = NULL;
+    const char *hint = NULL;
     for (;;) {
-        bool active = allowed(175, false);
+        bool active = powerPoll(175);
         if (manualStop) { manualStop = 0; stopAgent(); }
         if (interruptSignal || unavailable) stopAgent();
         if (child) {
@@ -151,15 +136,14 @@ static int run(bool resume) {
             if (result < 0) return 1;
             if (!stopping) return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
             cg_load(fopen(record, "rb"), id);
-            cg_pause(id, false, (shown = netWait));
+            cg_pause(id, false, NULL);
             ready = confirming = false;
             hint = NULL;
         }
         if (interruptSignal) return 128 + interruptSignal;
         if (unavailable) { fputs("Lost the logind monitor. Stopped.\n", stderr); return 1; }
         if (!active) {
-            if (ready || shown != netWait) cg_pause(id, false, netWait);
-            shown = netWait;
+            if (ready) cg_pause(id, false, NULL);
             ready = confirming = false;
             hint = NULL;
             continue;
@@ -186,7 +170,7 @@ static int run(bool resume) {
         if (choice == CG_RETRY) hint = CG_RETRY_HINT;
         if (choice == CG_SEND) {
             unsigned long before = generation;
-            if (allowed(0, true) && before == generation && !interruptSignal) {
+            if (powerPoll(0) && before == generation && !interruptSignal) {
                 tcflush(STDIN_FILENO, TCIFLUSH);
                 cg_clear();
                 if (!spawnClaude(true, true)) return 1;
@@ -200,10 +184,9 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--record")) return remember(argv[2]);
     bool check = argc == 2 && !strcmp(argv[1], "--check");
     bool help = argc == 2 && !strcmp(argv[1], "--help");
-    if (argc == 2 && !strcmp(argv[1], "--network")) return cg_network_report();
     bool resume = argc == 3 && !strcmp(argv[1], "--resume") && cg_uuid(argv[2]);
     if (help || (argc != 1 && !check && !resume)) {
-        fputs("Usage: claude-guard [--resume UUID | --check | --network | --help]\n", stderr);
+        fputs("Usage: claude-guard [--resume UUID | --check | --help]\n", stderr);
         return help ? 0 : 2;
     }
     if (!check && (!isatty(0) || !isatty(1) || !isatty(2) || tcgetpgrp(0) != getpgrp() ||
@@ -215,15 +198,7 @@ int main(int argc, char **argv) {
         fputs("Cannot verify an unlocked local logind session, lid and sleep monitor. Claude not started.\n", stderr);
         return 1;
     }
-    if (check) {
-        puts("logind session active, lid open, sleep monitor ready. No Claude started.");
-        return cg_network_line();
-    }
-    const char *network = cg_network(true);
-    if (network) {
-        fprintf(stderr, "Claude not started: %s. See claude-guard --network.\n", network);
-        return 1;
-    }
+    if (check) { puts("logind session active, lid open, sleep monitor ready. No Claude started."); return 0; }
     if (!newId(token) || !newId(id)) return 1;
     if (resume) memcpy(id, argv[2], 37);
     paths(token);

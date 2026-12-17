@@ -5,9 +5,6 @@
 #ifndef UNICODE
 #define UNICODE
 #endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <iphlpapi.h>
 #include <windows.h>
 #include <wtsapi32.h>
 #include <powrprof.h>
@@ -15,7 +12,6 @@
 #include <wchar.h>
 #include "guard_ui.h"
 #include "session.h"
-#include "network.h"
 
 static const GUID lidGuid = {0xba3e0f4d,0xb817,0x4094,{0xa2,0xd1,0xd5,0x63,0x79,0xe6,0xa0,0xf3}};
 static const GUID displayGuid = {0x2b84c20e,0xad23,0x4ddf,{0x93,0xdb,0x05,0xff,0xbd,0x7e,0xfc,0xa5}};
@@ -181,16 +177,6 @@ static bool active(void) {
     return ok;
 }
 
-// The session is allowed and, with a router list, every link leads to a listed router.
-static const char *netWait;
-static bool allowed(bool fresh) {
-    netWait = NULL;
-    if (!active()) return false;
-    if (!cg_network(fresh)) return true;
-    netWait = CG_WAIT_NETWORK;
-    return false;
-}
-
 static bool spawnClaude(bool resume, bool send) {
     wchar_t exe[4096], cmd[4096], key[37];
     // Resolve the installed launcher again on every start, including after updates.
@@ -201,7 +187,7 @@ static bool spawnClaude(bool resume, bool send) {
     int n = swprintf(cmd, 4096, L"claude.exe %ls %ls --settings \"%ls\"%ls",
                      resume ? L"--resume" : L"--session-id", key, settings,
                      send ? L" \"" CG_PROMPT L"\"" : L"");
-    if (n <= 0 || n >= 4096 || !allowed(true)) return false;
+    if (n <= 0 || n >= 4096 || !active()) return false;
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {0};
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     job = CreateJobObjectW(NULL, NULL);
@@ -226,7 +212,7 @@ static bool spawnClaude(bool resume, bool send) {
         return false;
     }
     pump(0);
-    if (!allowed(false) || stopped || ResumeThread(pi.hThread) == (DWORD)-1) stopAgent();
+    if (!active() || stopped || ResumeThread(pi.hThread) == (DWORD)-1) stopAgent();
     CloseHandle(pi.hThread);
     return true;
 }
@@ -237,10 +223,10 @@ static int supervise(bool resume) {
     char line[16];
     size_t count = 0;
     bool invalid = false;
-    const char *hint = NULL, *shown = NULL;
+    const char *hint = NULL;
     for (;;) {
         pump(process ? 140 : 45);
-        bool unlocked = allowed(false);
+        bool unlocked = active();
         if (process) {
             if (!unlocked) stopAgent();
             DWORD state = WaitForSingleObject(process, 0);
@@ -263,14 +249,13 @@ static int supervise(bool resume) {
             if (!guardConsole()) return 1;
             fputs(CG_RESET, stderr);
             cg_load(_wfopen(record, L"rb"), id);
-            cg_pause(id, false, (shown = netWait));
+            cg_pause(id, false, NULL);
             ready = false;
             hint = NULL;
         }
         if (quitting) return 130;
         if (!unlocked) {
-            if (ready || shown != netWait) cg_pause(id, false, netWait);
-            shown = netWait;
+            if (ready) cg_pause(id, false, NULL);
             ready = false;
             continue;
         }
@@ -313,7 +298,7 @@ static int supervise(bool resume) {
             if (action == CG_RETRY) hint = CG_RETRY_HINT;
             pump(0);
             ready = false;
-            if (send && before == generation && allowed(true)) {
+            if (send && before == generation && active()) {
                 cg_clear();
                 if (!spawnClaude(true, true)) return 1;
             }
@@ -325,26 +310,17 @@ int wmain(int argc, wchar_t **argv) {
     if (argc == 3 && !wcscmp(argv[1], L"--record")) return remember(argv[2]);
     bool help = argc == 2 && !wcscmp(argv[1], L"--help");
     bool check = argc == 2 && !wcscmp(argv[1], L"--check");
-    if (argc == 2 && !wcscmp(argv[1], L"--network")) return cg_network_report();
     bool resume = argc == 3 && !wcscmp(argv[1], L"--resume") &&
         WideCharToMultiByte(CP_UTF8, 0, argv[2], -1, id, 37, NULL, NULL) && cg_uuid(id);
     if (help || (argc != 1 && !check && !resume)) {
-        fputs("Usage: claude-guard [--resume UUID | --check | --network | --help]\n", stderr);
+        fputs("Usage: claude-guard [--resume UUID | --check | --help]\n", stderr);
         return help ? 0 : 2;
     }
     if (!observe() || !active()) {
         fputs("Cannot confirm an unlocked Windows session and power monitor. Claude not started.\n", stderr);
         return 1;
     }
-    if (check) {
-        puts("Windows session and power monitor ready. No Claude started.");
-        return cg_network_line();
-    }
-    const char *network = cg_network(true);
-    if (network) {
-        fprintf(stderr, "Claude not started: %s. See claude-guard --network.\n", network);
-        return 1;
-    }
+    if (check) { puts("Windows session and power monitor ready. No Claude started."); return 0; }
     input = GetStdHandle(STD_INPUT_HANDLE);
     output = GetStdHandle(STD_OUTPUT_HANDLE);
     errorHandle = GetStdHandle(STD_ERROR_HANDLE);
